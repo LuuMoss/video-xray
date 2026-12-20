@@ -269,6 +269,10 @@ def asr_download_cancel() -> Dict[str, Any]:
 # v0.3.0 panel "安装 CPU / CUDA 引擎" buttons: one-click runtime install
 # of the release packs into <HERMES_HOME>/asr-r2t2/ (the default engine
 # root audio.py already launches, so nothing else needs registering).
+# A custom registered engine root (or VA_R2T2_ROOT) resolves the extract
+# destination elsewhere: the first start is then refused with
+# reason_code="confirm_required" + dest, and only confirmed:true
+# overwrites that directory (catalog review, 2026-12-19).
 # Owner rules honored backend-side (2026-11-16): user TEMP only, zip +
 # temp subdir deleted after install, single-flight lock.  status also
 # carries the live installed flags + GPU hint the panel uses for button
@@ -283,12 +287,15 @@ def installs_status() -> Dict[str, Any]:
 
 @router.post("/installs/start")
 def installs_start(payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Begin one engine runtime install; payload {variant: cpu|cuda}.
+    """Begin one engine runtime install; payload {variant, confirmed}.
     CUDA before CPU is refused with a hint; a running install or a
     running weights download also refuses (mutual exclusion is enforced
-    here, not just in the panel)."""
+    here, not just in the panel).  A custom registered destination is
+    refused with reason_code="confirm_required" + dest until the panel
+    re-calls with confirmed: true (catalog review, 2026-12-19)."""
     body = payload or {}
-    return installs.start(str(body.get("variant") or ""))
+    return installs.start(str(body.get("variant") or ""),
+                          confirmed=bool(body.get("confirmed")))
 
 
 @router.post("/installs/cancel")

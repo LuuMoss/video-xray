@@ -273,6 +273,9 @@ const B = {
       inst_paused: '{{0}} 安装中断了——再点一次继续（下载会续传）',
       inst_err: '{{0}} 引擎库安装失败：{{1}}',
       inst_cancel: '停止', inst_cancel_tip: '停止本次安装（下载下次会续传）',
+      inst_confirm_hint: '将安装到自定义登记目录：{{0}}——点「确认安装」后才会覆盖其中现有文件',
+      inst_confirm_ok: '确认安装', inst_confirm_cancel: '取消',
+      inst_disclose: '运行库包 SHA256 已钉死、下载后验货；GitHub 直连，失败自动走 gh-proxy.com 镜像（可用 VA_XRAY_INSTALL_URL_* 环境变量钉住或关闭）；先中转用户临时目录，再解压进 HERMES_HOME 下的托管引擎目录（asr-r2t2 / asr-whisper）原地合并；登记过自定义引擎根目录时，会先展示目的地、确认后覆盖。',
       e_all_src: '所有源都不可用（{{0}}）',
       e_no_net: '下载源全部连不上——检查网络/翻墙后重试（{{0}}）',
       e_repo_missing: '官方仓库里找不到所需文件（{{0}}）',
@@ -469,6 +472,9 @@ const B = {
       inst_paused: '{{0}} install interrupted — click again to resume (downloads continue)',
       inst_err: '{{0}} runtime install failed: {{1}}',
       inst_cancel: 'Stop', inst_cancel_tip: 'stop this install (downloads resume next time)',
+      inst_confirm_hint: 'Install into the custom registered directory: {{0}} — existing files there are overwritten only after you confirm',
+      inst_confirm_ok: 'Confirm install', inst_confirm_cancel: 'Cancel',
+      inst_disclose: 'Runtime packs are SHA-256 pinned and verified after download; fetched from GitHub with an automatic gh-proxy.com mirror fallback (pin or opt out per variant via VA_XRAY_INSTALL_URL_* environment variables); staged in the user\'s own temp directory, then extracted into the managed engine directories under HERMES_HOME (asr-r2t2 / asr-whisper), merging over previous contents in place; a custom registered destination is shown and explicitly confirmed before anything is overwritten.',
       e_all_src: 'every source is unavailable ({{0}})',
       e_no_net: 'no download source reachable — check your network/proxy and retry ({{0}})',
       e_repo_missing: 'the official repo is missing the required file(s) ({{0}})',
@@ -1120,6 +1126,9 @@ function AsrFooter(props) {
   // 探测；下载/解包/删包全在后端一条锁后串行，前端只管发起+看进度）。
   // state 文件跨网关重启（running 掉电= interrupted），running 时 2.5s 快轮询。
   const [iBusy, setIBusy] = useState(false)
+  // 自定义登记目的地的确认态（目录审查 12-19）：后端 confirm_required 时
+  // 置位，面板内联展示目的地等用户确认，不弹窗。
+  const [iConfirm, setIConfirm] = useState(null)
   const { data: inst } = useQuery({
     queryKey: ['video-xray', 'installs'],
     queryFn: () => api.rest('/installs/status', { timeoutMs: 5000 }),
@@ -1145,14 +1154,28 @@ function AsrFooter(props) {
     // whisper 装完会自动登记本地引擎——done 立刻刷 health，绿点当场变色
     if (iS && iS.state === 'done') queryClient.invalidateQueries({ queryKey: ['video-xray', 'health'] })
   }, [iS && iS.state])
-  async function startInstall(variant) {
+  async function startInstall(variant, confirmed) {
     if (busy || iBusy || installing) return
     setIBusy(true)
     setMsg(null)
     try {
-      // 后端秒回开工回执，真正的下载/解包在网关后台线程（大包要几分钟）
-      const r = await api.rest('/installs/start', { method: 'POST', body: { variant }, timeoutMs: 20000 })
-      if (r && r.ok === false) setMsg({ ok: false, text: brText(r) })
+      // 后端秒回开工回执，真正的下载/解包在网关后台线程（大包要几分钟）。
+      // 自定义登记目的地：后端先回 confirm_required+dest，面板内联展示
+      // 目的地等用户点「确认安装」，confirmed 再调才真覆盖（审查 12-19）。
+      const r = await api.rest('/installs/start', { method: 'POST', body: { variant, confirmed: !!confirmed }, timeoutMs: 20000 })
+      if (r && r.ok === false) {
+        if (r.reason_code === 'confirm_required') {
+          setIConfirm({ variant, dest: r.dest || '' })
+          // 双保险提示：描边确认框置顶 + 消息行（12-20 主人实测定罪：
+          // 只设 iConfirm 不设消息时「什么都没提示」）。
+          setMsg({ ok: false, text: r.reason || t('panel.strip.inst_confirm_hint', r.dest || '') })
+        } else {
+          setIConfirm(null)
+          setMsg({ ok: false, text: brText(r) })
+        }
+      } else {
+        setIConfirm(null)
+      }
     } catch (e) {
       setMsg({ ok: false, text: friendly(e) })
     }
@@ -1286,6 +1309,38 @@ function AsrFooter(props) {
       jsx('div', {
         className: 'flex min-w-0 flex-wrap items-center gap-1.5',
         children: [
+          // 自定义目的地确认框（审查 12-19）：置顶+描边框——150% 缩放下卡片
+          // 超高，置底的裸文本行会被顶出屏幕外（主人 12-20 实测定罪：只见
+          // 工作台变大、不见确认条）。琥珀描边块=一眼可辨的确认体。
+          iConfirm ? jsx('div', {
+            className: 'flex w-full flex-col gap-1 rounded-md border px-2 py-1.5',
+            style: { borderColor: 'rgba(251,191,36,.55)', background: 'rgba(251,191,36,.10)' },
+            children: [
+              jsx('span', {
+                className: 'break-words text-[0.6875rem] leading-snug',
+                style: { color: '#fbbf24' },
+                children: t('panel.strip.inst_confirm_hint', iConfirm.dest || '')
+              }),
+              jsx('div', {
+                className: 'flex items-center gap-1.5',
+                children: [
+                  jsx(Button, {
+                    size: 'xs', variant: 'outline', type: 'button',
+                    className: 'shrink-0 whitespace-nowrap',
+                    style: GOLD,
+                    onClick: () => startInstall(iConfirm.variant, true),
+                    children: t('panel.strip.inst_confirm_ok')
+                  }),
+                  jsx(Button, {
+                    size: 'xs', variant: 'outline', type: 'button',
+                    className: 'shrink-0 whitespace-nowrap',
+                    onClick: () => setIConfirm(null),
+                    children: t('panel.strip.inst_confirm_cancel')
+                  }),
+                ],
+              }),
+            ],
+          }) : null,
           jsx('span', {
             className: 'w-full break-words text-[0.6875rem] leading-snug',
             style: { color: '#fbbf24' },
@@ -1334,6 +1389,13 @@ function AsrFooter(props) {
             style: { color: instLine.color },
             children: instLine.text
           }) : null,
+          // 常显披露行：与目录上架说明逐句对齐（哈希钉死/镜像兜底/临时中转/
+          // 托管目录原地合并/自定义目的地先展示后确认）——审查 12-19 要求。
+          jsx('span', {
+            className: 'w-full break-words text-[0.6875rem] leading-snug',
+            style: { color: 'var(--ui-text-secondary)' },
+            children: t('panel.strip.inst_disclose')
+          }),
         ]
       }),
       // 行1.5：v0.3.0 下载向导——小白零命令行装权重的入口（amber=主人 UI

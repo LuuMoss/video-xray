@@ -14,9 +14,13 @@ Owner rulings (2026-11-16), all binding:
 * iron rule: once the pack is installed the zip AND the temp subdir are
   deleted — the user's disk keeps only the extracted runtime.  On
   cancel/failure the .part stays on purpose, so the next click resumes.
-* the extract target is ``<HERMES_HOME>/asr-r2t2/`` — exactly the
-  default engine root audio.py already launches (``audio._ASR_ROOT``),
-  so after a successful install nothing else needs registering.
+* the extract target is the engine root audio.py already launches
+  (``audio._ASR_ROOT``): by default ``<HERMES_HOME>/asr-r2t2/`` (and
+  ``<HERMES_HOME>/asr-whisper/`` for the Whisper runtime), so after a
+  successful install nothing else needs registering.  When a custom
+  engine root is registered in the panel (or ``VA_R2T2_ROOT`` is set)
+  the resolved custom destination is shown and explicitly confirmed
+  before files there are overwritten (catalog review, 2026-12-19).
 * single-flight lock: while either install runs the other start is
   refused backend-side too (also while a weights download runs; the two
   share one cancel event — the R3 kernel checks it per chunk).
@@ -141,6 +145,23 @@ def _root_for(variant: str) -> str:
     if variant == "whisper":
         return os.path.join(os.path.dirname(audio._ASR_ROOT), "asr-whisper")
     return audio._ASR_ROOT
+
+
+def _default_root(variant: str) -> str:
+    """Managed default destination per variant (the zero-config root
+    under HERMES_HOME).  ``_root_for`` deviating from this means a
+    custom engine root is in effect (panel registration or
+    ``VA_R2T2_ROOT``) and the install must be explicitly confirmed
+    before it overwrites that directory (catalog review, 2026-12-19).
+    """
+    base = os.path.join(audio._HERMES_HOME,
+                        "asr-whisper" if variant == "whisper" else "asr-r2t2")
+    return os.path.normcase(os.path.normpath(base))
+
+
+def _is_custom_root(variant: str) -> bool:
+    """True when the resolved extract root is NOT the managed default."""
+    return os.path.normcase(os.path.normpath(_root_for(variant))) != _default_root(variant)
 
 
 def _installed(variant: str) -> bool:
@@ -309,7 +330,12 @@ def _run(variant: str) -> None:
         log.warning("install: _run crash variant=%s", variant, exc_info=True)
         st["state"] = "failed"
         st["error"] = f"{type(exc).__name__}: {exc}"
-        st["error_code"] = ("cancelled" if _cancel_event.is_set()
+        # v0.3.4: was a bare `_cancel_event` — a name this module never
+        # defines (the cancel event lives at downloads._cancel), so every
+        # unexpected crash died a second time right here with NameError
+        # and shipped error_code=None. Found by the v0.3.4 confirm-gate
+        # unit test; catalog review 2026-12-19 round.
+        st["error_code"] = ("cancelled" if downloads._cancel.is_set()
                             else str(getattr(exc, "code", "") or "internal_error"))
         st["error_detail"] = str(exc)[:300]
     finally:
@@ -357,9 +383,14 @@ def _rej(r: Dict[str, Any]) -> Dict[str, Any]:
     return r
 
 
-def start(variant: str) -> Dict[str, Any]:
-    """Begin one runtime install (variant cpu|cuda).  Returns {ok} or
-    {ok:False, reason}; the panel polls status()."""
+def start(variant: str, confirmed: bool = False) -> Dict[str, Any]:
+    """Begin one runtime install (variant cpu|cuda|whisper).  Returns
+    {ok} or {ok:False, reason}; the panel polls status().  When the
+    resolved extract root is a custom registered directory (not the
+    managed default), an unconfirmed call is refused with
+    reason_code="confirm_required" + dest so the panel can show the
+    resolved destination; only confirmed=True overwrites it there
+    (catalog review, 2026-12-19)."""
     global _thread
     variant = (variant or "").strip().lower()
     if variant not in VARIANTS:
@@ -385,6 +416,13 @@ def start(variant: str) -> Dict[str, Any]:
                 "install the CPU engine pack first — the CUDA pack only "
                 "carries GPU accel files; the worker and embedded python "
                 "come from the CPU pack")})
+        if _is_custom_root(variant) and not confirmed:
+            return _rej({"ok": False, "reason_code": "confirm_required",
+                         "dest": _root_for(variant),
+                         "reason": ui("安装目的地是自定义登记目录——点「确认安装」后才会覆盖其中现有文件",
+                                      "the install destination is a custom registered directory "
+                                      "-- existing files there are overwritten only after you "
+                                      "confirm")})
         st = {"variant": variant, "state": "running", "phase": "",
               "files": [], "percent": 0, "error": None,
               "error_code": None, "error_detail": None,

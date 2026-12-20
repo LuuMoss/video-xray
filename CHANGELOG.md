@@ -3,6 +3,24 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.4] - 2026-12-20
+
+### Changed
+
+- **One-click runtime installs now disclose and confirm a custom
+  destination.** The extract root follows the engine root the panel
+  launches with: by default the managed `<HERMES_HOME>/asr-r2t2` /
+  `<HERMES_HOME>/asr-whisper` directories, but a registered custom
+  engine root (or `VA_R2T2_ROOT`) resolves elsewhere. The first install
+  click against such a root is now refused with the resolved destination
+  shown in the setup panel; existing files there are overwritten only
+  after an explicit confirm (catalog review 2026-12-19).
+- **Setup panel runtime-install wording aligned with the catalog
+  listing**: SHA-256 pinning and post-download verification, the
+  automatic gh-proxy.com mirror fallback (with `VA_XRAY_INSTALL_URL_*`
+  pin/opt-out), temp-dir staging, and in-place extraction into the
+  managed engine directories are now disclosed in the panel itself.
+
 ## [0.3.3] - 2026-11-19
 
 ### Fixed
