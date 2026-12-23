@@ -1,6 +1,6 @@
 {
   "name": "video-xray",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "video-xray panel backend bridge: reads the file ledger and exposes job control endpoints under /api/plugins/video-xray/",
   "api": "api.py"
 }
