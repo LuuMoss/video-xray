@@ -223,7 +223,6 @@ def cmd_zip(args) -> int:
             zi = zipfile.ZipInfo(arc, date_time=ZIP_DATE_TIME)
             zi.external_attr = (stat.S_IFREG | 0o644) << 16
             zi.compress_type = zipfile.ZIP_DEFLATED
-            zi.compress_level = ZIP_COMPRESS_LEVEL
             with open(p, "rb") as f:
                 zf.writestr(zi, f.read(), compresslevel=ZIP_COMPRESS_LEVEL)
     print(f"zip: {len(dirs)} dirs + {len(entries)} files -> {out} "
