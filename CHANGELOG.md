@@ -31,6 +31,12 @@ packs moved to public-CI builds with attestations.
 - Whisper runtime pack rebuilt from the same pinned inputs as its
   source of truth (`engine/asr_worker.py`), eliminating the stale
   worker copy the 2026-11 pack shipped.
+- **Runtime-pack shelf moved to the `runtime-v1` tag**: the three
+  one-click packs are now the attested public-CI builds of 2026-12-23
+  (workflow run 51233387642 of `main@d8f46c6`); `_DL_BASE` and the
+  size/sha256 pins in `engine/installs.py` are re-pointed at the new
+  shelf.  The 2026-11-16 manual builds stay on the `v0.3.0` shelf as
+  history.
 
 ## [0.3.4] - 2026-12-20
 
