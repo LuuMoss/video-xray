@@ -194,14 +194,19 @@ jobs:
           mkdir -p pack/core/confucius
           cp docs/r2t2-runtime/core/confucius/*.py pack/core/confucius/
 
+      - name: zero PE timestamps (determinism)
+        run: python scripts/assemble_runtime.py zero-pe pack
+
+      # The manifest hashes the pack tree, so it must run AFTER zero-pe:
+      # zero-pe rewrites every PE header (dll/pyd/exe), and a manifest
+      # taken before it records binary digests that no longer match the
+      # bytes inside the zip.  (2026-12-23: v0.3.5 rebuild fix.)
       - name: provenance manifest
         run: |
+          set -euo pipefail
           python scripts/assemble_runtime.py manifest --src pack \
             --out-name ASR-CPU.json --device cpu --python 3.12.10 \
             --source-commit "$T8M_SHA" --llama-commit "$LLAMA_SHA"
-
-      - name: zero PE timestamps (determinism)
-        run: python scripts/assemble_runtime.py zero-pe pack
 
       - name: static import audit (dumpbin)
         run: |
@@ -410,15 +415,16 @@ jobs:
           done
           ls -la pack/runtime/native-cuda/python
 
+      - name: zero PE timestamps (determinism)
+        run: python scripts/assemble_runtime.py zero-pe pack
+
+      # After zero-pe on purpose — see the CPU job note above.
       - name: provenance manifest
         run: |
           python scripts/assemble_runtime.py manifest --src pack \
             --out-name ASR-CUDA.json --device cuda --python 3.12.10 \
             --source-commit "$T8M_SHA" --llama-commit "$LLAMA_SHA" \
             --cuda-architectures "$CUDA_ARCH_LIST"
-
-      - name: zero PE timestamps (determinism)
-        run: python scripts/assemble_runtime.py zero-pe pack
 
       - name: static import audit (dumpbin)
         run: |
@@ -561,6 +567,10 @@ jobs:
           set -euo pipefail
           cp engine/asr_worker.py pack/worker.py
 
+      - name: zero PE timestamps (determinism)
+        run: python scripts/assemble_runtime.py zero-pe pack
+
+      # After zero-pe on purpose — see the CPU job note above.
       - name: provenance manifest
         run: |
           set -euo pipefail
@@ -571,9 +581,6 @@ jobs:
           python scripts/assemble_runtime.py manifest --src pack \
             --out-name ASR-WHISPER.json --device whisper --python 3.14.7 \
             --source-commit "$WORKER_SHA" --llama-commit ""
-
-      - name: zero PE timestamps (determinism)
-        run: python scripts/assemble_runtime.py zero-pe pack
 
       - name: smoke-test the packed tree
         run: |
