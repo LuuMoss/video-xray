@@ -136,20 +136,29 @@ jobs:
           test "$found" -ge 1 || { echo "no ggml-cpu-* backend DLLs" >&2; exit 1; }
           # MSVC runtime set — the same DLLs the shipped packs carry,
           # taken from the runner's Visual Studio redist directory.
-          VC=$(find "/c/Program Files/Microsoft Visual Studio/2022" \
-                -path "*VC/Redist/MSVC/*/x64" -type d 2>/dev/null | sort | tail -1)
-          [ -n "$VC" ] || VC="$(cygpath -w "$SystemRoot")\\System32"
+          # $SystemRoot is not always exported into the step shell and
+          # `set -u` aborts on it, so guard it with a default; forward
+          # slashes keep cygpath happy whether it is set or not.
+          SYS32="$(cygpath -u "${SystemRoot:-C:/Windows}")/System32"
+          # Search every redist x64 directory (newest first): the newest
+          # one can lack a legacy DLL (vcomp140 / concrt140), so try them
+          # all before falling back to System32.
+          VC_DIRS=$(find "/c/Program Files/Microsoft Visual Studio/2022" \
+                        -path "*VC/Redist/MSVC/*/x64" -type d 2>/dev/null | sort -r)
           for f in vcruntime140 vcruntime140_1 vcruntime140_threads \
                    msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait \
                    msvcp140_codecvt_ids vccorlib140 vcomp140 concrt140; do
-            src="$(cygpath -u "$VC")/$f.dll"
-            if [ -f "$src" ]; then
-              cp "$src" pack/runtime/native-cpu/lib/
-            else
-              src="$SystemRoot/System32/$f.dll"
-              [ -f "$src" ] || { echo "VC runtime $f.dll not found" >&2; exit 1; }
-              cp "$src" pack/runtime/native-cpu/lib/
+            src=""
+            while IFS= read -r vc; do
+              [ -n "$vc" ] || continue
+              cand="$(cygpath -u "$vc")/$f.dll"
+              if [ -f "$cand" ]; then src="$cand"; break; fi
+            done <<< "$VC_DIRS"
+            if [ -z "$src" ]; then
+              if [ -f "$SYS32/$f.dll" ]; then src="$SYS32/$f.dll"
+              else echo "VC runtime $f.dll not found" >&2; exit 1; fi
             fi
+            cp "$src" pack/runtime/native-cpu/lib/
           done
           ls pack/runtime/native-cpu/lib pack/runtime/native-cpu/lib/backends
 
