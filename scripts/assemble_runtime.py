@@ -204,8 +204,13 @@ def cmd_zip(args) -> int:
             dirnames[:] = []
             continue
         for n in sorted(filenames):
-            if args.exclude_pycache and n.endswith(".pyc"):
-                continue
+            # No per-file .pyc filter here: the official embeddable stdlib
+            # ships as pure .pyc (python3XY.zip holds ~589 .pyc and zero
+            # .py), so a blanket ".pyc" exclusion silently dropped the ENTIRE
+            # stdlib from the pack — the shipped interpreter then could not
+            # even reach init_fs_encoding (2026-12-23 incident).  The
+            # __pycache__ directory pruning above is all the cache-exclusion
+            # this flag needs.
             p = os.path.join(dirpath, n)
             arc = n if rel == "." else rel.replace(os.sep, "/") + "/" + n
             entries.append((arc, p))

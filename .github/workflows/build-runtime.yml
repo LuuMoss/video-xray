@@ -264,6 +264,29 @@ jobs:
             --out dist/r2t2-runtime-cpu-windows-x64.zip --exclude-pycache
           python scripts/assemble_runtime.py sha256 dist/r2t2-runtime-cpu-windows-x64.zip
 
+      - name: smoke-test the zip contents (post-zip)
+        # The 2026-12-23 incident: the pre-zip smoke passed, yet the SHIPPED
+        # zip had no stdlib at all (the per-file .pyc filter dropped the
+        # .pyc-only embeddable stdlib).  Test the shipped bytes themselves:
+        # unpack the zip and run its own interpreter against its own tree.
+        run: |
+          set -euo pipefail
+          rm -rf zipcheck && mkdir zipcheck
+          python -m zipfile -e dist/r2t2-runtime-cpu-windows-x64.zip zipcheck
+          test -f zipcheck/runtime/python/Lib/encodings/__init__.pyc || {
+            echo "stdlib missing from the zip" >&2; exit 1; }
+          zipcheck/runtime/python/python.exe -c "import ssl, zlib, sqlite3, ctypes, numpy, onnxruntime, soxr, kaldi_native_fbank; print('zip stdlib+wheels ok')"
+          cat > smoke_zip.py <<'PY'
+          import os, sys
+          root = os.path.abspath("zipcheck")
+          sys.path.insert(0, os.path.join(root, "runtime", "native-cpu", "python"))
+          os.add_dll_directory(os.path.join(root, "runtime", "native-cpu", "lib"))
+          os.add_dll_directory(os.path.join(root, "runtime", "native-cpu", "lib", "backends"))
+          import qwen3asr_native
+          print("zip PyD loads:", qwen3asr_native.__file__)
+          PY
+          zipcheck/runtime/python/python.exe smoke_zip.py
+
       - uses: actions/upload-artifact@v4
         with:
           name: runtime-cpu
@@ -460,6 +483,29 @@ jobs:
             --out dist/r2t2-runtime-cuda-windows-x64.zip --exclude-pycache
           python scripts/assemble_runtime.py sha256 dist/r2t2-runtime-cuda-windows-x64.zip
 
+      - name: smoke-test the zip contents (post-zip)
+        # Same net as the CPU job, adapted: the CUDA pack is a native-only
+        # overlay (no interpreter inside), so the guard checks the shipped
+        # PyD + NVIDIA DLLs and loads the PyD with the runner's python.
+        run: |
+          set -euo pipefail
+          rm -rf zipcheck && mkdir zipcheck
+          python -m zipfile -e dist/r2t2-runtime-cuda-windows-x64.zip zipcheck
+          test "$(find zipcheck -iname 'qwen3asr_native*.pyd' | wc -l)" = 1 || {
+            echo "qwen3asr_native .pyd missing from the zip" >&2; exit 1; }
+          for f in cublas64_12.dll cublasLt64_12.dll cudart64_12.dll; do
+            test -n "$(find zipcheck -iname "$f")" || { echo "$f missing from the zip" >&2; exit 1; }
+          done
+          cat > smoke_zip.py <<'PY'
+          import os, sys
+          d = os.path.abspath(os.path.join("zipcheck", "runtime", "native-cuda", "python"))
+          sys.path.insert(0, d)
+          os.add_dll_directory(d)
+          import qwen3asr_native
+          print("zip PyD loads:", qwen3asr_native.__file__)
+          PY
+          python smoke_zip.py
+
       - uses: actions/upload-artifact@v4
         with:
           name: runtime-cuda
@@ -477,6 +523,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0    # the manifest pins the worker's own last-touch
+                            # commit; full history keeps it stable across
+                            # unrelated commits (reproducible pack bytes)
 
       - uses: actions/setup-python@v5
         with:
@@ -513,9 +563,14 @@ jobs:
 
       - name: provenance manifest
         run: |
+          set -euo pipefail
+          # Provenance = the commit that last touched the packed worker
+          # itself — NOT $GITHUB_SHA, which would make the pack drift on
+          # every unrelated commit and invalidate the shelf pin.
+          WORKER_SHA=$(git log -1 --format=%H -- engine/asr_worker.py)
           python scripts/assemble_runtime.py manifest --src pack \
             --out-name ASR-WHISPER.json --device whisper --python 3.14.7 \
-            --source-commit "${GITHUB_SHA}" --llama-commit ""
+            --source-commit "$WORKER_SHA" --llama-commit ""
 
       - name: zero PE timestamps (determinism)
         run: python scripts/assemble_runtime.py zero-pe pack
@@ -530,6 +585,17 @@ jobs:
           python scripts/assemble_runtime.py zip --src pack \
             --out dist/whisper-runtime-windows-x64.zip --exclude-pycache
           python scripts/assemble_runtime.py sha256 dist/whisper-runtime-windows-x64.zip
+
+      - name: smoke-test the zip contents (post-zip)
+        # Same net as the CPU job: unpack the shipped zip and run its own
+        # interpreter — this is what the 2026-12-23 stdlib loss slipped past.
+        run: |
+          set -euo pipefail
+          rm -rf zipcheck && mkdir zipcheck
+          python -m zipfile -e dist/whisper-runtime-windows-x64.zip zipcheck
+          test -f zipcheck/Lib/encodings/__init__.pyc || {
+            echo "stdlib missing from the zip" >&2; exit 1; }
+          zipcheck/python.exe -c "import ssl, zlib, ctypes, faster_whisper, ctranslate2, av, onnxruntime, numpy, tokenizers, huggingface_hub, yaml; print('zip whisper runtime ok')"
 
       - uses: actions/upload-artifact@v4
         with:
