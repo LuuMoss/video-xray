@@ -152,7 +152,14 @@ def cmd_wheels(args) -> int:
 
 # ----------------------------------------------------------------- PE stamp ---
 def _zero_pe(path: str) -> bool:
-    """Zero a PE TimeDateStamp.  Returns True when the file was a PE."""
+    """Zero a PE TimeDateStamp.  Returns True when the file was a PE.
+
+    Layout: [PE\\0\\0 sig @ e_lfanew][COFF header @ e_lfanew+4:
+    Machine(2) NumberOfSections(2) TimeDateStamp(4) ...].  The stamp
+    lives at e_lfanew+8 — zeroing e_lfanew+4 instead would wipe the
+    machine type and section count and the loader would reject the
+    file ("Exec format error").
+    """
     with open(path, "rb+") as f:
         head = f.read(64)
         if len(head) < 64 or head[:2] != b"MZ":
@@ -161,7 +168,7 @@ def _zero_pe(path: str) -> bool:
         f.seek(e_lfanew)
         if f.read(4) != b"PE\0\0":
             return False
-        f.seek(e_lfanew + 4)          # skip signature -> TimeDateStamp
+        f.seek(e_lfanew + 8)          # COFF header: Machine+NumSecs, then stamp
         f.write((0).to_bytes(4, "little"))
     return True
 
