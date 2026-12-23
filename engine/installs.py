@@ -68,8 +68,13 @@ log = get_logger()
 # re-download a 500 MB pack under a new name.  The tag inside _DL_BASE
 # carries the version; bump it only when the packs themselves move.
 # 2026-12-23: the packs themselves moved — new shelf ``runtime-v1``
-# carrying the attested public-CI builds (workflow run 51233387642 of
-# main@d8f46c6).  The v0.3.0 shelf keeps the 2026-11-16 manual builds.
+# carrying the public-CI builds; re-pinned same day to the stdlib-fixed
+# rebuild (workflow run 51270584941 of main@eb18a18 — the first CI
+# build had shipped packs without the embeddable stdlib).  Same night:
+# re-pinned again to the manifest-after-zero-pe rebuild (workflow run
+# 51352795852 of main@3e15196 — the provenance manifest is hashed
+# after PE zeroing, so its per-file hashes now match packed bytes).
+# The v0.3.0 shelf keeps the 2026-11-16 manual builds.
 _DL_BASE = "https://github.com/LuuMoss/video-xray/releases/download/runtime-v1/"
 # catalog rule 17 (review 2026-12-22): setup binaries come from the
 # official source only.  The former gh-proxy.com mirror leg is gone —
@@ -81,8 +86,8 @@ _DL_BASE = "https://github.com/LuuMoss/video-xray/releases/download/runtime-v1/"
 VARIANTS: Dict[str, Dict[str, Any]] = {
     "cpu": {
         "asset": "r2t2-runtime-cpu-windows-x64.zip",
-        "size": 48155615,  # exact GitHub asset size (CI build 2026-12-23)
-        "sha": "cb64399724fd7aca689ca35ef5082bd27c350ccd2a73260af9f46dca86ac0b8b",
+        "size": 51998803,  # exact GitHub asset size (manifest-fixed CI rebuild)
+        "sha": "a663afeac06879cd42c1bf484f1a13e4f8fb6628c876c267bfbcd94edc1bac0f",
         "need": ("worker.py",
                  "core/confucius/native.py",
                  "runtime/python/python.exe",
@@ -90,8 +95,8 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
     },
     "cuda": {
         "asset": "r2t2-runtime-cuda-windows-x64.zip",
-        "size": 643140090,
-        "sha": "b777c6426621c0458b8b581b042b6b2ca0a706bc6f54f961b40ce513b0ebb0cd",
+        "size": 643137645,
+        "sha": "20ea435b17473ce347f9c71e87ab3b23f6261345c853244d7ccca63689455893",
         "need": ("runtime/native-cuda/python/cublas64_12.dll",
                  "runtime/native-cuda/python/cublasLt64_12.dll",
                  "runtime/native-cuda/python/cudart64_12.dll"),
@@ -104,8 +109,8 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
     # folder form recognizes it too (its first candidate is <root>/python.exe).
     "whisper": {
         "asset": "whisper-runtime-windows-x64.zip",
-        "size": 102787959,
-        "sha": "ddeb5fef6019121cf69f771f9ad691f4d99192a0662a3653b0cd1a9525617def",
+        "size": 106925339,
+        "sha": "5e15a2955c0c138a143f3b07e6807197793d8b4a957f18dba2695ab5e3101b33",
         "need": ("python.exe",
                  "Lib/site-packages/faster_whisper/__init__.py",
                  "worker.py"),

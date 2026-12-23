@@ -33,7 +33,7 @@ packs moved to public-CI builds with attestations.
   worker copy the 2026-11 pack shipped.
 - **Runtime-pack shelf moved to the `runtime-v1` tag**: the three
   one-click packs are now the attested public-CI builds of 2026-12-23
-  (workflow run 51233387642 of `main@d8f46c6`); `_DL_BASE` and the
+  (workflow run 51352795852 of `main@3e15196`); `_DL_BASE` and the
   size/sha256 pins in `engine/installs.py` are re-pointed at the new
   shelf.  The 2026-11-16 manual builds stay on the `v0.3.0` shelf as
   history.
