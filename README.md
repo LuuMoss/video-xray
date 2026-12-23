@@ -125,7 +125,7 @@ Target layout:
 
 **① Adapter layer**: copy `worker.py`, `smoke.py` and `core/` from this repo's `docs/r2t2-runtime/` into `%LOCALAPPDATA%\hermes\asr-r2t2\` (the same files the one-click pack carries).
 
-**② Runtime** (~51 MB CPU): download `r2t2-runtime-cpu-windows-x64.zip` from this repo's [Releases](https://github.com/LuuMoss/video-xray/releases) and unpack it to `%LOCALAPPDATA%\hermes\asr-r2t2\` — the archive already has the layout above (`runtime\` included; `models\` stays empty). Pack names carry no version on purpose: they are generic Windows x64 runtimes reused unchanged across plugin releases. NVIDIA GPUs only, and only after the CPU pack finished installing: overlay `r2t2-runtime-cuda-windows-x64.zip` (~510 MB, just the cuBLAS/cuDART trio) on top of the same directory — the CUDA pack is an add-on, not a replacement.
+**② Runtime** (~51 MB CPU): download `r2t2-runtime-cpu-windows-x64.zip` from this repo's [Releases](https://github.com/LuuMoss/video-xray/releases) and unpack it to `%LOCALAPPDATA%\hermes\asr-r2t2\` — the archive already has the layout above (`runtime\` included; `models\` stays empty). Pack names carry no version on purpose: they are generic Windows x64 runtimes reused unchanged across plugin releases. The packs are built by this repo's public GitHub Actions from pinned upstream source (llama.cpp, T8mars native extension, python.org runtimes, PyPI wheels, NVIDIA redist — every artifact SHA-256-pinned in `runtime/upstream-pins.json`) and carry a GitHub build attestation. NVIDIA GPUs only, and only after the CPU pack finished installing: overlay `r2t2-runtime-cuda-windows-x64.zip` (~510 MB, the CUDA engine build plus the cuBLAS/cuDART runtime DLLs) on top of the same directory — the CUDA pack is an add-on, not a replacement.
 
 **③ Weights** (~3.5 GB): the four GGUF files from [netease-youdao/Confucius4-R2T2-GGUF](https://huggingface.co/netease-youdao/Confucius4-R2T2-GGUF) (Q8_0 or Q4_K_M tier — filenames match the layout below, no renaming):
 
@@ -149,7 +149,7 @@ Every network fetch this plugin performs is **user-initiated** from the panel �
 
 | What | From | When |
 |---|---|---|
-| Runtime engine packs (CPU / CUDA / Whisper) | this repo's GitHub Releases, with a public GitHub mirror fallback | you click **Install engine** |
+| Runtime engine packs (CPU / CUDA / Whisper) | this repo's GitHub Releases — built by public GitHub Actions from pinned upstream source, SHA-256-pinned and attested | you click **Install engine** |
 | R2T2 GGUF weights + FireRedVAD ONNX | official NetEase Youdao repos via hf-mirror.com / huggingface.co / modelscope.cn (fastest reachable wins) | you click **Download weights…** |
 | faster-whisper model sizes | official `Systran` repos, same mirror ladder | you click **Download weights…** |
 | Your chat model / vision LLM | whatever your Hermes Desktop is configured with | normal analysis |
@@ -173,7 +173,7 @@ After a job completes, the detail view exports the report (`.md`) and the revers
 | Report shows `transcript=no` | There simply was no speech in that window (SFX/music only) — normal |
 | R2T2 registration refuses to save | Pick the **root** folder containing `worker.py`; make sure `runtime\python\python.exe` and the `models\` four-piece set are in place (layout above) |
 | Cancelled a job, want the rest | Hit **Resume** (amber) in the job list — completed segments are not recomputed |
-| Engine/weights download stalls or 404s | The installers and wizard auto-switch mirrors (GitHub ↔ public mirror, hf-mirror ↔ huggingface ↔ ModelScope); retry once, and if GitHub Releases itself is blocked, fetch the zip from the [Releases page](https://github.com/LuuMoss/video-xray/releases) in a browser and unpack it to the target directory shown above |
+| Engine/weights download stalls or 404s | The weights wizard auto-switches mirrors (hf-mirror ↔ huggingface ↔ ModelScope); the engine installer downloads from GitHub Releases directly — if that is blocked, fetch the zip from the [Releases page](https://github.com/LuuMoss/video-xray/releases) in a browser and unpack it to the target directory shown above, or pin another address per variant with `VA_XRAY_INSTALL_URL_CPU` / `VA_XRAY_INSTALL_URL_CUDA` / `VA_XRAY_INSTALL_URL_WHISPER` |
 | Install fails with "file busy" or a DLL can't load | Your antivirus may be scanning/locking the freshly unpacked files — add an exception for `%LOCALAPPDATA%\hermes\` and retry |
 | VRAM pressure | Use the R2T2 CPU engine (benchmarked on par with CUDA); transcription workers exit right after use and never linger |
 

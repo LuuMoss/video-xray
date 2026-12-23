@@ -3,6 +3,35 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.5] - 2026-12-23
+
+Catalog rule 17 compliance (teknium1 review of 2026-12-22) + runtime
+packs moved to public-CI builds with attestations.
+
+### Changed
+
+- **Runtime packs are now built by public GitHub Actions**
+  (`.github/workflows/build-runtime.yml`) from pinned upstream source —
+  llama.cpp + T8mars `native_ext.cpp` compiled in CI; Python runtimes
+  from python.org embeddable builds; wheels from PyPI; CUDA DLLs from
+  NVIDIA's redist archive — every artifact pinned by SHA-256 in
+  `runtime/upstream-pins.json`, every pack carrying a GitHub build
+  attestation. The one-click install experience is unchanged.
+- **gh-proxy.com mirror leg removed** from the one-click installer:
+  setup binaries come from the official source only;
+  `VA_XRAY_INSTALL_URL_*` remains the user-controlled override.
+- **Install destination resolved once** at the moment the user's
+  confirmation is registered and threaded through to the extractor —
+  a registration change during the download can no longer move the
+  files to a folder the user never confirmed.
+- **Panel wording aligned with behaviour**: model-weight disclosure now
+  says exactly what the downloader does — SHA256-verified when the
+  source publishes a checksum, size-checked otherwise; the runtime-pack
+  disclosure describes the CI build + attestation provenance.
+- Whisper runtime pack rebuilt from the same pinned inputs as its
+  source of truth (`engine/asr_worker.py`), eliminating the stale
+  worker copy the 2026-11 pack shipped.
+
 ## [0.3.4] - 2026-12-20
 
 ### Changed

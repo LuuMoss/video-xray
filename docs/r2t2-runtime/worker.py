@@ -7,6 +7,9 @@
   VA_R2T2_DEVICE   cpu|cuda（默认 cpu）-> runtime/native-cpu|native-cuda
   VA_R2T2_QUANT    Q8_0|Q4_K_M（默认 Q8_0）
   VA_R2T2_LANG     语言名；空或 Auto = 自动检测
+  VA_R2T2_MODEL_DIR 可选：*gguf 权重所在目录。默认 <worker 所在目录>/models，
+                     不设时行为与旧版完全一致；模型放在登记根外面时才设（v0.3.0 面板字段）。
+  VA_R2T2_VAD_DIR  可选：FireRedVAD-ONNX 目录。默认 <MODEL_DIR>/FireRedVAD-ONNX。
 """
 import io
 import json
@@ -33,6 +36,18 @@ def _env(key, default=""):
     return v or default
 
 
+def _model_dir():
+    """权重目录：env 覆盖，否则 <登记根>/models —— 不设时与旧版行为逐字节一致。"""
+    d = _env("VA_R2T2_MODEL_DIR").strip('"')
+    return Path(d) if d else Path(_HERE) / "models"
+
+
+def _vad_dir():
+    """FireRedVAD-ONNX 目录：env 覆盖，否则 <权重目录>/FireRedVAD-ONNX。"""
+    d = _env("VA_R2T2_VAD_DIR").strip('"')
+    return Path(d) if d else _model_dir() / "FireRedVAD-ONNX"
+
+
 def _engine():
     """按设备/量化旋钮建引擎。
 
@@ -50,7 +65,7 @@ def _engine():
         raise SystemExit("native-cuda runtime not installed "
                          "(expected runtime/native-cuda); pick CPU or install it")
     return NativeQ8Engine(
-        Path(_HERE) / "models", build,
+        _model_dir(), build,
         n_threads=int(_env("VA_R2T2_THREADS", "4")),
         gpu_layers=(-1 if dev == "cuda" else 0),
         hash_files=False, quantization=quant)
@@ -78,7 +93,7 @@ def main():
     st = SegmentedStream(eng, language=_language(),
                          context=(os.environ.get("VA_R2T2_HOTWORDS") or ""),
                          offline=True,
-                         vad=FireRedOnnxVAD(Path(_HERE) / "models" / "FireRedVAD-ONNX"))
+                         vad=FireRedOnnxVAD(_vad_dir()))
     st.feed(data)
     fin = st.finish()
     cues = [{"s": round(s["start_sample"] / RATE, 2), "e": round(s["end_sample"] / RATE, 2),
@@ -95,7 +110,7 @@ def probe():
     任何一步失败（缺文件、DLL 死、binding 版本不合）异常退出 rc!=0，
     stderr 就是原因。"""
     eng = _engine()
-    FireRedOnnxVAD(Path(_HERE) / "models" / "FireRedVAD-ONNX")
+    FireRedOnnxVAD(_vad_dir())
     del eng
     print(json.dumps(["OK"]))
 

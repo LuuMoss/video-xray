@@ -1,0 +1,570 @@
+name: build-runtime
+
+# Builds the three runtime packs the panel installs with one click
+# (catalog rule 17 — setup-time binaries from official sources only):
+#
+#   r2t2-runtime-cpu-windows-x64.zip     R2T2 transcription engine, CPU
+#   r2t2-runtime-cuda-windows-x64.zip    the CUDA engine build + NVIDIA DLLs
+#   whisper-runtime-windows-x64.zip      faster-whisper engine runtime
+#
+# Provenance of every binary these packs carry:
+#
+#   * qwen3asr_native .pyd + llama/ggml/mtmd DLLs + ggml-cpu-* backend
+#     DLLs  -> compiled here from pinned upstream source:
+#       T8mars/comfyui-confucius-r2t2-t8 @ 8c36566b (tag native-v0.2.0,
+#       provides vendor/r2t2_native) against
+#       ggml-org/llama.cpp @ ad6c6683 (hard-checked by their CMakeLists).
+#   * Python interpreters -> python.org embeddable zips, SHA-256 pinned.
+#   * third-party libraries -> PyPI wheels, SHA-256 pinned.
+#   * CUDA runtime DLLs -> NVIDIA's official redist archives
+#     (developer.download.nvidia.com), SHA-256 pinned from NVIDIA's own
+#     redistrib_12_8_1.json index.
+#   * MSVC runtime DLLs -> copied from the runner's Visual Studio
+#     redistributable directory (same toolchain that builds the engine).
+#
+# Every pin lives in ``runtime/upstream-pins.json`` — this workflow
+# reads it, it never hardcodes a URL or a digest.
+#
+# Each pack is deterministic (PE TimeDateStamp zeroed, fixed zip shell:
+# sorted entries, fixed date/time, dirs stored 0o755, files deflated
+# 0o644), smoke-tested inside the packed tree, and carries a GitHub
+# build attestation.  Verify a published pack with:
+#
+#   gh attestation verify r2t2-runtime-cpu-windows-x64.zip \
+#       --repo LuuMoss/video-xray \
+#       --source-digest <commit-sha-the-release-was-built-at> \
+#       --predicate-type https://slsa.dev/provenance/v1
+#
+# Runs:
+#   * manually — Actions -> build-runtime -> Run workflow.  Set
+#     ``verify_pins`` for the official release build: the job then fails
+#     if a built pack's sha256 differs from the sha pinned in
+#     engine/installs.py (the trial build runs it false and just prints).
+#   * automatically on ``runtime-v*`` tags.
+
+on:
+  workflow_dispatch:
+    inputs:
+      verify_pins:
+        description: >
+          Fail if a built pack's sha256 differs from the sha pinned in
+          engine/installs.py (use for the official release build).
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "runtime-v*"
+
+permissions:
+  contents: read
+  attestations: write
+  id-token: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PINS: runtime/upstream-pins.json
+
+jobs:
+  # ------------------------------------------------------------------ CPU ---
+  build-cpu:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Pinned build tools: cmake 4.4.5 (the MSVC-bundled 3.31.6-msvc6
+      # dies during ggml's ASM ABI detection — same finding as the
+      # yache-local-voice build), pybind11 pinned for reproducible codegen.
+      - name: install pinned build tools
+        run: python -m pip install --quiet "pybind11==3.1.0" "cmake==4.4.5"
+
+      - name: clone pinned upstream sources
+        run: |
+          set -euo pipefail
+          clone_at() { # clone_at <url> <sha> <dir> — depth-1 fetch of the exact commit
+            git init -q "$3"
+            git -C "$3" remote add origin "$1"
+            git -C "$3" fetch -q --depth 1 origin "$2"
+            git -C "$3" checkout -q FETCH_HEAD
+            test "$(git -C "$3" rev-parse HEAD)" = "$2"
+          }
+          LLAMA_SHA=$(python -c "import json;print(json.load(open('$PINS'))['engine_sources']['llama.cpp']['commit'])")
+          T8M_SHA=$(python -c "import json;print(json.load(open('$PINS'))['engine_sources']['t8mars_confucius_r2t2']['commit'])")
+          clone_at https://github.com/ggml-org/llama.cpp "$LLAMA_SHA" llama-src
+          clone_at https://github.com/T8mars/comfyui-confucius-r2t2-t8 "$T8M_SHA" t8-src
+          echo "LLAMA_SHA=$LLAMA_SHA" >> "$GITHUB_ENV"
+          echo "T8M_SHA=$T8M_SHA" >> "$GITHUB_ENV"
+
+      - name: configure + build (shared libraries + CPU backend variants)
+        run: |
+          set -euo pipefail
+          cmake -S t8-src/vendor/r2t2_native -B build-cpu \
+            -G "Visual Studio 17 2022" -A x64 \
+            -DLLAMA_CPP_DIR="$(cygpath -w "$PWD/llama-src")" \
+            -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" \
+            -DGGML_CUDA=OFF \
+            -DGGML_BACKEND_DL=ON \
+            -DGGML_CPU_ALL_VARIANTS=ON
+          cmake --build build-cpu --config Release --parallel --target qwen3asr_native
+
+      - name: collect engine build into the pack tree
+        run: |
+          set -euo pipefail
+          mkdir -p pack/runtime/native-cpu/lib/backends pack/runtime/native-cpu/python
+          # Python extension (the worker imports exactly one of these)
+          find build-cpu/python -iname "qwen3asr_native*.pyd" -exec cp {} pack/runtime/native-cpu/python/ \;
+          test "$(find pack/runtime/native-cpu/python -iname '*.pyd' | wc -l)" = 1
+          # shared engine libraries
+          for f in llama ggml ggml-base mtmd; do
+            src=$(find build-cpu -ipath "*release*" -iname "$f.dll" | head -1)
+            [ -n "$src" ] || { echo "missing $f.dll in build output" >&2; exit 1; }
+            cp "$src" pack/runtime/native-cpu/lib/
+          done
+          # per-ISA CPU backend variants (native.py registers every *.dll in backends/)
+          found=0
+          for src in $(find build-cpu -iname "ggml-cpu-*.dll"); do
+            cp "$src" pack/runtime/native-cpu/lib/backends/
+            found=$((found+1))
+          done
+          test "$found" -ge 1 || { echo "no ggml-cpu-* backend DLLs" >&2; exit 1; }
+          # MSVC runtime set — the same DLLs the shipped packs carry,
+          # taken from the runner's Visual Studio redist directory.
+          VC=$(find "/c/Program Files/Microsoft Visual Studio/2022" \
+                -path "*VC/Redist/MSVC/*/x64" -type d 2>/dev/null | sort | tail -1)
+          [ -n "$VC" ] || VC="$(cygpath -w "$SystemRoot")\\System32"
+          for f in vcruntime140 vcruntime140_1 vcruntime140_threads \
+                   msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait \
+                   msvcp140_codecvt_ids vccorlib140 vcomp140 concrt140; do
+            src="$(cygpath -u "$VC")/$f.dll"
+            if [ -f "$src" ]; then
+              cp "$src" pack/runtime/native-cpu/lib/
+            else
+              src="$SystemRoot/System32/$f.dll"
+              [ -f "$src" ] || { echo "VC runtime $f.dll not found" >&2; exit 1; }
+              cp "$src" pack/runtime/native-cpu/lib/
+            fi
+          done
+          ls pack/runtime/native-cpu/lib pack/runtime/native-cpu/lib/backends
+
+      - name: assemble Python runtime (pinned embeddable + pinned wheels)
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, hashlib, urllib.request, os
+          pins = json.load(open(os.environ["PINS"]))
+          info = pins["python_embeddable"]["3.12.10"]
+          dest = "embed-3.12.10.zip"
+          req = urllib.request.Request(info["url"], headers={"User-Agent": "video-xray-ci"})
+          with urllib.request.urlopen(req, timeout=180) as r, open(dest, "wb") as f:
+              while True:
+                  b = r.read(1 << 20)
+                  if not b:
+                      break
+                  f.write(b)
+          got = hashlib.sha256(open(dest, "rb").read()).hexdigest()
+          assert got == info["sha256"], f"embeddable sha mismatch: {got}"
+          print("embeddable 3.12.10 sha256 ok")
+          PY
+          python scripts/assemble_runtime.py embeddable --zip embed-3.12.10.zip --dest pack/runtime/python
+          python scripts/assemble_runtime.py wheels --pins "$PINS" \
+            --section cpu_runtime_wheels \
+            --dest pack/runtime/python/Lib/site-packages \
+            --prefix pack/runtime/python
+
+      - name: "copy adapter layer (single source of truth = docs/r2t2-runtime)"
+        run: |
+          set -euo pipefail
+          cp docs/r2t2-runtime/worker.py pack/worker.py
+          mkdir -p pack/core/confucius
+          cp docs/r2t2-runtime/core/confucius/*.py pack/core/confucius/
+
+      - name: provenance manifest
+        run: |
+          python scripts/assemble_runtime.py manifest --src pack \
+            --out-name ASR-CPU.json --device cpu --python 3.12.10 \
+            --source-commit "$T8M_SHA" --llama-commit "$LLAMA_SHA"
+
+      - name: zero PE timestamps (determinism)
+        run: python scripts/assemble_runtime.py zero-pe pack
+
+      - name: static import audit (dumpbin)
+        run: |
+          set -euo pipefail
+          DUMPBIN=$(find "/c/Program Files/Microsoft Visual Studio/2022" \
+                     -name dumpbin.exe -path "*Hostx64*x64*" 2>/dev/null | head -1)
+          [ -n "$DUMPBIN" ] || { echo "dumpbin.exe not found" >&2; exit 1; }
+          VX_DUMPBIN="$DUMPBIN" python - <<'PY'
+          import os, re, subprocess, pathlib
+          dumpbin = os.environ["VX_DUMPBIN"]
+          root = pathlib.Path("pack/runtime")
+          bundled = {p.name.lower()
+                     for d in ("native-cpu/lib", "native-cpu/lib/backends", "python")
+                     for p in (root / d).glob("*") if p.is_file()}
+          sysdir = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+          SYSTEM = {f.name.lower() for f in sysdir.glob("*.dll")}
+          targets = [p for p in (root / "native-cpu").rglob("*")
+                     if p.suffix.lower() in (".dll", ".pyd")]
+          bad = []
+          for p in targets:
+              out = subprocess.run([dumpbin, "/dependents", str(p)],
+                                   capture_output=True, text=True).stdout
+              deps = [m.group(1).lower() for m in re.finditer(r"^\s+([A-Za-z0-9_.-]+\.dll)\s*$", out, re.M)]
+              if not deps:
+                  bad.append(f"{p.name}: dumpbin parsed no dependencies")
+                  continue
+              for d in deps:
+                  if d in SYSTEM or d in bundled:
+                      continue
+                  if d.startswith(("api-ms-win", "ext-ms-win")):
+                      continue
+                  if d in ("python3.dll", "python312.dll", "nvcuda.dll"):
+                      continue  # interpreter-provided / GPU driver
+                  bad.append(f"{p.name}: unresolved dependency {d}")
+              print(f"IMPORTS OK {p.name} ({len(deps)} deps)")
+          if bad:
+              raise SystemExit("IMPORT AUDIT FAILED: " + "; ".join(bad))
+          print("CPU import audit passed")
+          PY
+
+      - name: smoke-test the packed tree
+        run: |
+          set -euo pipefail
+          pack/runtime/python/python.exe -c "import ssl, zlib, sqlite3, ctypes, numpy, onnxruntime, soxr, kaldi_native_fbank; print('python+wheels ok')"
+          cat > smoke_load.py <<'PY'
+          import os, sys
+          root = os.path.abspath("pack")
+          sys.path.insert(0, os.path.join(root, "runtime", "native-cpu", "python"))
+          os.add_dll_directory(os.path.join(root, "runtime", "native-cpu", "lib"))
+          os.add_dll_directory(os.path.join(root, "runtime", "native-cpu", "lib", "backends"))
+          import qwen3asr_native
+          print("PyD loads:", qwen3asr_native.__file__)
+          PY
+          pack/runtime/python/python.exe smoke_load.py
+
+      - name: deterministic zip
+        run: |
+          mkdir -p dist
+          python scripts/assemble_runtime.py zip --src pack \
+            --out dist/r2t2-runtime-cpu-windows-x64.zip --exclude-pycache
+          python scripts/assemble_runtime.py sha256 dist/r2t2-runtime-cpu-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-cpu
+          path: dist/r2t2-runtime-cpu-windows-x64.zip
+
+      - name: attest (catalog gate)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/r2t2-runtime-cpu-windows-x64.zip
+
+  # ----------------------------------------------------------------- CUDA ---
+  build-cuda:
+    runs-on: windows-2022   # era-matched with CUDA 12.8 (same reason as yache)
+    timeout-minutes: 120
+    env:
+      CUDA_ARCH_LIST: "75-virtual;86-real;89-real;120-real"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: install pinned build tools
+        run: python -m pip install --quiet "pybind11==3.1.0" "cmake==4.4.5" "ninja"
+
+      - name: setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: clone pinned upstream sources
+        run: |
+          set -euo pipefail
+          clone_at() {
+            git init -q "$3"
+            git -C "$3" remote add origin "$1"
+            git -C "$3" fetch -q --depth 1 origin "$2"
+            git -C "$3" checkout -q FETCH_HEAD
+            test "$(git -C "$3" rev-parse HEAD)" = "$2"
+          }
+          LLAMA_SHA=$(python -c "import json;print(json.load(open('$PINS'))['engine_sources']['llama.cpp']['commit'])")
+          T8M_SHA=$(python -c "import json;print(json.load(open('$PINS'))['engine_sources']['t8mars_confucius_r2t2']['commit'])")
+          clone_at https://github.com/ggml-org/llama.cpp "$LLAMA_SHA" llama-src
+          clone_at https://github.com/T8mars/comfyui-confucius-r2t2-t8 "$T8M_SHA" t8-src
+          echo "LLAMA_SHA=$LLAMA_SHA" >> "$GITHUB_ENV"
+          echo "T8M_SHA=$T8M_SHA" >> "$GITHUB_ENV"
+
+      - name: install CUDA toolkit from NVIDIA's official redist archives
+        # Four NVIDIA-published archives, sha256-verified against the pins
+        # file, flattened into one portable toolkit tree: nvcc (compiler),
+        # cudart (runtime), libcublas (cublas/cublasLt), cuda_cccl (the
+        # <nv/target> headers cuda_fp16.h includes).  The runner has no
+        # CUDA toolkit, so this is the official-source fetch (rule 17).
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, hashlib, urllib.request, os, subprocess, sys, shutil, pathlib
+          pins = json.load(open(os.environ["PINS"]))
+          tk = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cuda-tk"
+          tk.mkdir(parents=True, exist_ok=True)
+          base = pins["nvidia_cuda_redist_12_8_1"]["base_url"]
+          for pkg, info in pins["nvidia_cuda_redist_12_8_1"]["packages"].items():
+              rel = info["relative_path"]
+              fn = rel.rsplit("/", 1)[-1]
+              dest = pathlib.Path(os.environ["RUNNER_TEMP"]) / fn
+              req = urllib.request.Request(f"{base}/{rel}", headers={"User-Agent": "video-xray-ci"})
+              with urllib.request.urlopen(req, timeout=600) as r, open(dest, "wb") as f:
+                  while True:
+                      b = r.read(1 << 20)
+                      if not b:
+                          break
+                      f.write(b)
+              got = hashlib.sha256(dest.read_bytes()).hexdigest()
+              assert got == info["sha256"], f"{pkg}: sha256 mismatch {got}"
+              print(f"{pkg} {info['version']} sha256 ok")
+              stage = pathlib.Path(os.environ["RUNNER_TEMP"]) / "stage"
+              shutil.rmtree(stage, ignore_errors=True)
+              subprocess.run([sys.executable, "-m", "zipfile", "-e", str(dest), str(stage)], check=True)
+              top = next(d for d in stage.iterdir() if d.is_dir())
+              shutil.copytree(top, tk, dirs_exist_ok=True)
+              shutil.rmtree(stage, ignore_errors=True)
+              dest.unlink()
+          nvcc = tk / "bin" / "nvcc.exe"
+          out = subprocess.run([str(nvcc), "--version"], capture_output=True, text=True).stdout
+          print(out.strip().splitlines()[-1])
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write("CUDA_NVCC=" + str(nvcc).replace("/", "\\") + "\n")
+              f.write("CUDA_TK=" + str(tk).replace("/", "\\") + "\n")
+          PY
+
+      - name: configure + build (static CUDA extension)
+        # R2T2_WHEEL_BUILD=ON makes T8mars' CMakeLists embed llama/mtmd/ggml
+        # (incl. the CUDA backend) into the .pyd — no neighbouring build
+        # directory needed at runtime.  Ninja + msvc-dev-cmd + CUDAToolkit_ROOT
+        # (no CUDA MSBuild integration needed; same pattern as yache).
+        run: |
+          set -euo pipefail
+          cmake -S t8-src/vendor/r2t2_native -B build-cuda -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CUDA_COMPILER="$CUDA_NVCC" \
+            -DCUDAToolkit_ROOT="$CUDA_TK" \
+            -DLLAMA_CPP_DIR="$(cygpath -w "$PWD/llama-src")" \
+            -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" \
+            -DR2T2_WHEEL_BUILD=ON \
+            -DGGML_CUDA=ON \
+            -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCH_LIST" \
+            -DCMAKE_CUDA_FLAGS=-allow-unsupported-compiler
+          cmake --build build-cuda --config Release --parallel --target qwen3asr_native
+
+      - name: collect engine build + NVIDIA runtime DLLs
+        run: |
+          set -euo pipefail
+          mkdir -p pack/runtime/native-cuda/python
+          src=$(find build-cuda -ipath "*python*" -iname "qwen3asr_native*.pyd" | head -1)
+          [ -n "$src" ] || { echo "missing qwen3asr_native .pyd" >&2; exit 1; }
+          cp "$src" pack/runtime/native-cuda/python/
+          test "$(find pack/runtime/native-cuda/python -iname '*.pyd' | wc -l)" = 1
+          for f in cublas64_12.dll cublasLt64_12.dll cudart64_12.dll; do
+            src="$CUDA_TK\\bin\\$f"
+            [ -f "$src" ] || { echo "toolkit missing $f" >&2; exit 1; }
+            cp "$src" pack/runtime/native-cuda/python/
+          done
+          ls -la pack/runtime/native-cuda/python
+
+      - name: provenance manifest
+        run: |
+          python scripts/assemble_runtime.py manifest --src pack \
+            --out-name ASR-CUDA.json --device cuda --python 3.12.10 \
+            --source-commit "$T8M_SHA" --llama-commit "$LLAMA_SHA" \
+            --cuda-architectures "$CUDA_ARCH_LIST"
+
+      - name: zero PE timestamps (determinism)
+        run: python scripts/assemble_runtime.py zero-pe pack
+
+      - name: static import audit (dumpbin)
+        run: |
+          set -euo pipefail
+          DUMPBIN=$(find "/c/Program Files/Microsoft Visual Studio/2022" \
+                     -name dumpbin.exe -path "*Hostx64*x64*" 2>/dev/null | head -1)
+          [ -n "$DUMPBIN" ] || { echo "dumpbin.exe not found" >&2; exit 1; }
+          VX_DUMPBIN="$DUMPBIN" VX_TK="$CUDA_TK" python - <<'PY'
+          import os, re, subprocess, pathlib
+          dumpbin = os.environ["VX_DUMPBIN"]
+          tk_bin = pathlib.Path(os.environ["VX_TK"]) / "bin"
+          tk_dlls = {p.name.lower() for p in tk_bin.glob("*.dll")} if tk_bin.is_dir() else set()
+          root = pathlib.Path("pack/runtime/native-cuda/python")
+          bundled = {p.name.lower() for p in root.glob("*") if p.is_file()}
+          sysdir = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+          SYSTEM = {f.name.lower() for f in sysdir.glob("*.dll")}
+          # the static extension legitimately leans on these:
+          SYSTEM |= {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+                     "python3.dll", "python312.dll", "nvcuda.dll"}
+          bad = []
+          pyd = root / "qwen3asr_native.cp312-win_amd64.pyd"
+          if not pyd.is_file():
+              bad.append("qwen3asr_native .pyd missing")
+          else:
+              out = subprocess.run([dumpbin, "/dependents", str(pyd)],
+                                   capture_output=True, text=True).stdout
+              deps = [m.group(1).lower() for m in re.finditer(r"^\s+([A-Za-z0-9_.-]+\.dll)\s*$", out, re.M)]
+              if not deps:
+                  bad.append("PyD: dumpbin parsed no dependencies")
+              for d in deps:
+                  if d in SYSTEM or d in bundled or d in tk_dlls:
+                      continue
+                  if d.startswith(("api-ms-win", "ext-ms-win")):
+                      continue
+                  bad.append(f"PyD: unresolved dependency {d}")
+              print(f"IMPORTS OK {pyd.name} ({len(deps)} deps)")
+          if bad:
+              raise SystemExit("IMPORT AUDIT FAILED: " + "; ".join(bad))
+          print("CUDA import audit passed")
+          PY
+
+      - name: smoke-test the packed tree
+        # No GPU on the runner: this proves the static extension's import
+        # table resolves and the PyD loads; end-to-end CUDA runs on the
+        # maintainer's 3090 before each release.
+        run: |
+          set -euo pipefail
+          cat > smoke_load.py <<'PY'
+          import os, sys
+          d = os.path.abspath(os.path.join("pack", "runtime", "native-cuda", "python"))
+          sys.path.insert(0, d)
+          os.add_dll_directory(d)
+          import qwen3asr_native
+          print("PyD loads:", qwen3asr_native.__file__)
+          PY
+          python smoke_load.py
+
+      - name: deterministic zip
+        run: |
+          mkdir -p dist
+          python scripts/assemble_runtime.py zip --src pack \
+            --out dist/r2t2-runtime-cuda-windows-x64.zip --exclude-pycache
+          python scripts/assemble_runtime.py sha256 dist/r2t2-runtime-cuda-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-cuda
+          path: dist/r2t2-runtime-cuda-windows-x64.zip
+
+      - name: attest (catalog gate)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/r2t2-runtime-cuda-windows-x64.zip
+
+  # -------------------------------------------------------------- whisper ---
+  build-whisper:
+    runs-on: windows-2022   # no compilation, but Windows keeps the smoke
+                            # test honest (the wheels are win_amd64)
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: assemble Python runtime (pinned embeddable + pinned wheels)
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, hashlib, urllib.request, os
+          pins = json.load(open(os.environ["PINS"]))
+          info = pins["python_embeddable"]["3.14.7"]
+          dest = "embed-3.14.7.zip"
+          req = urllib.request.Request(info["url"], headers={"User-Agent": "video-xray-ci"})
+          with urllib.request.urlopen(req, timeout=180) as r, open(dest, "wb") as f:
+              while True:
+                  b = r.read(1 << 20)
+                  if not b:
+                      break
+                  f.write(b)
+          got = hashlib.sha256(open(dest, "rb").read()).hexdigest()
+          assert got == info["sha256"], f"embeddable sha mismatch: {got}"
+          print("embeddable 3.14.7 sha256 ok")
+          PY
+          python scripts/assemble_runtime.py embeddable --zip embed-3.14.7.zip --dest pack
+          python scripts/assemble_runtime.py wheels --pins "$PINS" \
+            --section whisper_runtime_wheels \
+            --dest pack/Lib/site-packages --prefix pack
+
+      - name: copy worker (single source of truth = engine/asr_worker.py)
+        run: |
+          set -euo pipefail
+          cp engine/asr_worker.py pack/worker.py
+
+      - name: provenance manifest
+        run: |
+          python scripts/assemble_runtime.py manifest --src pack \
+            --out-name ASR-WHISPER.json --device whisper --python 3.14.7 \
+            --source-commit "${GITHUB_SHA}" --llama-commit ""
+
+      - name: zero PE timestamps (determinism)
+        run: python scripts/assemble_runtime.py zero-pe pack
+
+      - name: smoke-test the packed tree
+        run: |
+          pack/python.exe -c "import ssl, zlib, ctypes, faster_whisper, ctranslate2, av, onnxruntime, numpy, tokenizers, huggingface_hub, yaml; print('whisper runtime ok')"
+
+      - name: deterministic zip
+        run: |
+          mkdir -p dist
+          python scripts/assemble_runtime.py zip --src pack \
+            --out dist/whisper-runtime-windows-x64.zip --exclude-pycache
+          python scripts/assemble_runtime.py sha256 dist/whisper-runtime-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-whisper
+          path: dist/whisper-runtime-windows-x64.zip
+
+      - name: attest (catalog gate)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/whisper-runtime-windows-x64.zip
+
+  # ---------------------------------------------------------------- verify ---
+  verify-pins:
+    needs: [build-cpu, build-cuda, build-whisper]
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_pins }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: compare built packs against the pins in engine/installs.py
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, pathlib, re, sys
+          built = {}
+          for p in pathlib.Path("dist").rglob("*.zip"):
+              built[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+          txt = pathlib.Path("engine/installs.py").read_text(encoding="utf-8")
+          pinned = re.findall(r'"sha":\s*"([0-9a-f]{64})"', txt)
+          order = ["r2t2-runtime-cpu-windows-x64.zip",
+                   "r2t2-runtime-cuda-windows-x64.zip",
+                   "whisper-runtime-windows-x64.zip"]
+          if len(pinned) != len(order):
+              sys.exit(f"installs.py: expected {len(order)} pinned shas, found {len(pinned)}")
+          bad = []
+          for name, sha in zip(order, pinned):
+              got = built.get(name, "<missing>")
+              ok = got == sha
+              print(f"{'OK ' if ok else 'BAD'} {name}: built={got[:16]} pinned={sha[:16]}")
+              if not ok:
+                  bad.append(name)
+          if bad:
+              sys.exit("PACK SHA MISMATCH vs installs.py: " + ", ".join(bad))
+          print("all three packs match the pins in engine/installs.py")
+          PY

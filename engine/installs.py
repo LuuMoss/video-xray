@@ -30,9 +30,14 @@ Packs ship as GitHub release assets of this repo
 tag v0.3.0 — publishing MUST keep that tag).  URLs are static
 release-download paths: asset *ids* churn on re-upload, names and tag
 urls do not, and no API call/auth quirk stands between a first-time
-user and their bytes.  A gh-proxy mirror leg is tried second for
-domestic users without a proxy.  ``VA_XRAY_INSTALL_URL_CPU`` /
-``VA_XRAY_INSTALL_URL_CUDA`` override the URL for experiments.
+user and their bytes.  Catalog rule 17 (review 2026-12-22): every
+binary the packs carry is either compiled from pinned upstream source
+by this repo's public GitHub Actions (``.github/workflows/
+build-runtime.yml`` reading ``runtime/upstream-pins.json``) or fetched
+at build time from the upstream tool's official source pinned by
+SHA-256, and the packs carry a GitHub build attestation.  No
+unofficial mirror leg (gh-proxy removed); ``VA_XRAY_INSTALL_URL_CPU``
+/ ``VA_XRAY_INSTALL_URL_CUDA`` remain the user-controlled override.
 
 The byte transfer reuses the proven R3 kernel ``downloads._fetch_one``
 (Range-resume, sha256 verify, auto source switch) — do not fork it.
@@ -62,9 +67,10 @@ log = get_logger()
 # re-download a 500 MB pack under a new name.  The tag inside _DL_BASE
 # carries the version; bump it only when the packs themselves move.
 _DL_BASE = "https://github.com/LuuMoss/video-xray/releases/download/v0.3.0/"
-# second leg for users whose direct GitHub link is slow/dead (no key, no
-# quota; worst case it fails the same way and the error is the same)
-_MIRROR_PREFIX = "https://gh-proxy.com/"
+# catalog rule 17 (review 2026-12-22): setup binaries come from the
+# official source only.  The former gh-proxy.com mirror leg is gone —
+# an unofficial mirror is not the upstream's official source.  Users
+# who need a different route pin one themselves via the override below.
 
 # "need": files that must exist under the engine root after extraction —
 # spot-checked instead of trusting the zip unpacked cleanly.
@@ -177,16 +183,25 @@ def installed_status() -> Dict[str, bool]:
 
 
 def _urls(variant: str) -> list:
+    """Single official leg only (catalog rule 17, review 2026-12-22).
+    The override (``VA_XRAY_INSTALL_URL_<VARIANT>``) stays available for
+    users who want to pin another address — it is no longer silently
+    rewritten through a mirror; a local path still works for experiments.
+    """
     override = (os.environ.get("VA_XRAY_INSTALL_URL_"
                                + variant.upper()) or "").strip()
     url = override or (_DL_BASE + VARIANTS[variant]["asset"])
-    if url.startswith("http"):
-        return [url, _MIRROR_PREFIX + url]
-    return [url]  # local path (experiments); kernel accepts paths too
+    return [url]
 
 
 # ------------------------------------------------------------------ run ---
-def _run(variant: str) -> None:
+def _run(variant: str, dest: str) -> None:
+    """Install one pack.  ``dest`` is the extraction root resolved ONCE in
+    ``start()`` — at the moment the user's confirmation arrives — and
+    threaded all the way through (catalog review 2026-12-22: the previous
+    code re-resolved ``_root_for`` after the download, so a registration
+    change during the minutes-long download could move the files to a
+    folder the user never saw or confirmed)."""
     cfg = VARIANTS[variant]
     st = _load()
     last = [0.0]
@@ -239,7 +254,7 @@ def _run(variant: str) -> None:
         st["phase"] = ui("解压引擎文件", "extracting engine files")
         st["percent"] = 70
         flush(True)
-        root = _root_for(variant)
+        root = dest  # resolved at start(); extraction lands exactly there
         try:
             with zipfile.ZipFile(zip_path) as zf:
                 infos = [i for i in zf.infolist() if not i.is_dir()]
@@ -423,13 +438,19 @@ def start(variant: str, confirmed: bool = False) -> Dict[str, Any]:
                                       "the install destination is a custom registered directory "
                                       "-- existing files there are overwritten only after you "
                                       "confirm")})
+        # catalog review 2026-12-22: resolve the destination ONCE here —
+        # the moment the (confirmed) install intent is registered — record
+        # it in the task state and thread it to the extractor, so nothing
+        # re-resolves the folder after the download.
+        dest = _root_for(variant)
         st = {"variant": variant, "state": "running", "phase": "",
               "files": [], "percent": 0, "error": None,
               "error_code": None, "error_detail": None,
+              "dest": dest,
               "started_at": time.time()}
         _save(st)
         downloads._cancel.clear()
-        _thread = threading.Thread(target=_run, args=(variant,),
+        _thread = threading.Thread(target=_run, args=(variant, dest),
                                    name="vx-install", daemon=True)
         _thread.start()
         log.info("install: start variant=%s", variant)
