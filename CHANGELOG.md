@@ -3,6 +3,33 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.6] - 2026-12-29
+
+Catalog review follow-up (teknium1 review of 2026-12-28: bind the
+installation to the folder shown in the confirmation).
+
+### Changed
+
+- **Installations are bound to the confirmed folder** — the panel
+  echoes the destination shown in its confirmation dialog back with
+  the confirmed install request.  The backend COMPARES it against the
+  currently resolved engine root (never trusting the sent path as the
+  install root): when the folder moved while the dialog was open — a
+  different one registered, or the custom one unregistered — the call
+  is refused again with the NEW destination so the user confirms it
+  explicitly, instead of silently overwriting somewhere else.  Path
+  comparison is normalized (case, separators, trailing slash);
+  requests without a dest (older cached panels) keep the previous
+  behavior.
+- The confirmation hint is reworded neutrally ("Install into: …" /
+  "将安装到：…") so it stays accurate when the re-confirmed
+  destination is the managed default rather than a custom directory.
+
+### Unchanged
+
+- Runtime packs: no archive rebuild — the `runtime-v1` shelf packs
+  are reused as-is (reviewer: "no need to rebuild the archives").
+
 ## [0.3.5] - 2026-12-23
 
 Catalog rule 17 compliance (teknium1 review of 2026-12-22) + runtime

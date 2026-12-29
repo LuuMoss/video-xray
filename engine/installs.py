@@ -407,14 +407,20 @@ def _rej(r: Dict[str, Any]) -> Dict[str, Any]:
     return r
 
 
-def start(variant: str, confirmed: bool = False) -> Dict[str, Any]:
+def start(variant: str, confirmed: bool = False,
+          confirmed_dest: Optional[str] = None) -> Dict[str, Any]:
     """Begin one runtime install (variant cpu|cuda|whisper).  Returns
     {ok} or {ok:False, reason}; the panel polls status().  When the
     resolved extract root is a custom registered directory (not the
     managed default), an unconfirmed call is refused with
     reason_code="confirm_required" + dest so the panel can show the
     resolved destination; only confirmed=True overwrites it there
-    (catalog review, 2026-12-19)."""
+    (catalog review, 2026-12-19).  confirmed_dest optionally carries
+    the folder the user actually saw in that dialog; when it no
+    longer matches the resolved root the call is refused again with
+    the NEW destination, so a folder registered while the question
+    was open cannot silently take over the overwrite (catalog
+    review, 2026-12-28)."""
     global _thread
     variant = (variant or "").strip().lower()
     if variant not in VARIANTS:
@@ -452,6 +458,24 @@ def start(variant: str, confirmed: bool = False) -> Dict[str, Any]:
         # it in the task state and thread it to the extractor, so nothing
         # re-resolves the folder after the download.
         dest = _root_for(variant)
+        # catalog review 2026-12-28: bind the install to the folder the
+        # user actually saw.  The panel echoes back the destination shown
+        # in its confirmation dialog.  The sent path is COMPARED, never
+        # trusted as the install root — _root_for() always wins, so a
+        # forged or stale dest cannot bypass the registration nor move
+        # the overwrite somewhere unconfirmed.  When the resolved root
+        # moved while the dialog was open (another folder registered, or
+        # the custom one unregistered), refuse again with the NEW
+        # destination so the user confirms it explicitly.
+        if confirmed and confirmed_dest:
+            _seen = os.path.normcase(os.path.normpath(str(confirmed_dest)))
+            _now = os.path.normcase(os.path.normpath(dest))
+            if _seen != _now:
+                return _rej({"ok": False, "reason_code": "confirm_required",
+                             "dest": dest,
+                             "reason": ui("安装目的地已变更——点「确认安装」后才会覆盖新目录中现有文件",
+                                          "the install destination changed -- existing files "
+                                          "there are overwritten only after you confirm")})
         st = {"variant": variant, "state": "running", "phase": "",
               "files": [], "percent": 0, "error": None,
               "error_code": None, "error_detail": None,

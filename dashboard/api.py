@@ -287,15 +287,20 @@ def installs_status() -> Dict[str, Any]:
 
 @router.post("/installs/start")
 def installs_start(payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Begin one engine runtime install; payload {variant, confirmed}.
-    CUDA before CPU is refused with a hint; a running install or a
-    running weights download also refuses (mutual exclusion is enforced
-    here, not just in the panel).  A custom registered destination is
-    refused with reason_code="confirm_required" + dest until the panel
-    re-calls with confirmed: true (catalog review, 2026-12-19)."""
+    """Begin one engine runtime install; payload {variant, confirmed,
+    dest}.  CUDA before CPU is refused with a hint; a running install
+    or a running weights download also refuses (mutual exclusion is
+    enforced here, not just in the panel).  A custom registered
+    destination is refused with reason_code="confirm_required" + dest
+    until the panel re-calls with confirmed: true (catalog review,
+    2026-12-19).  dest echoes the folder shown in that dialog back to
+    the backend; when the resolved root no longer matches it, the
+    install is refused again with the new destination (catalog
+    review, 2026-12-28)."""
     body = payload or {}
     return installs.start(str(body.get("variant") or ""),
-                          confirmed=bool(body.get("confirmed")))
+                          confirmed=bool(body.get("confirmed")),
+                          confirmed_dest=str(body.get("dest") or "") or None)
 
 
 @router.post("/installs/cancel")

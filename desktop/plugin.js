@@ -273,7 +273,7 @@ const B = {
       inst_paused: '{{0}} 安装中断了——再点一次继续（下载会续传）',
       inst_err: '{{0}} 引擎库安装失败：{{1}}',
       inst_cancel: '停止', inst_cancel_tip: '停止本次安装（下载下次会续传）',
-      inst_confirm_hint: '将安装到自定义登记目录：{{0}}——点「确认安装」后才会覆盖其中现有文件',
+      inst_confirm_hint: '将安装到：{{0}}——点「确认安装」后才会覆盖其中现有文件',
       inst_confirm_ok: '确认安装', inst_confirm_cancel: '取消',
       inst_disclose: '运行库包由本仓库公开 GitHub Actions 从钉版上游源码构建，附 GitHub 构建认证（可用 gh attestation verify 验证），SHA256 已钉死、下载后验货；GitHub 官方源直连（可用 VA_XRAY_INSTALL_URL_* 环境变量钉住地址）；先中转用户临时目录，再解压进 HERMES_HOME 下的托管引擎目录（asr-r2t2 / asr-whisper）原地合并；登记过自定义引擎根目录时，会先展示目的地、确认后覆盖。',
       e_all_src: '所有源都不可用（{{0}}）',
@@ -472,7 +472,7 @@ const B = {
       inst_paused: '{{0}} install interrupted — click again to resume (downloads continue)',
       inst_err: '{{0}} runtime install failed: {{1}}',
       inst_cancel: 'Stop', inst_cancel_tip: 'stop this install (downloads resume next time)',
-      inst_confirm_hint: 'Install into the custom registered directory: {{0}} — existing files there are overwritten only after you confirm',
+      inst_confirm_hint: 'Install into: {{0}} — existing files there are overwritten only after you confirm',
       inst_confirm_ok: 'Confirm install', inst_confirm_cancel: 'Cancel',
       inst_disclose: 'Runtime packs are built from pinned upstream source by this repo\'s public GitHub Actions and carry a GitHub build attestation (verifiable with gh attestation verify); SHA-256 pinned and verified after download; fetched from GitHub\'s official source directly (pin an address per variant via VA_XRAY_INSTALL_URL_* environment variables); staged in the user\'s own temp directory, then extracted into the managed engine directories under HERMES_HOME (asr-r2t2 / asr-whisper), merging over previous contents in place; a custom registered destination is shown and explicitly confirmed before anything is overwritten.',
       e_all_src: 'every source is unavailable ({{0}})',
@@ -1154,7 +1154,7 @@ function AsrFooter(props) {
     // whisper 装完会自动登记本地引擎——done 立刻刷 health，绿点当场变色
     if (iS && iS.state === 'done') queryClient.invalidateQueries({ queryKey: ['video-xray', 'health'] })
   }, [iS && iS.state])
-  async function startInstall(variant, confirmed) {
+  async function startInstall(variant, confirmed, dest) {
     if (busy || iBusy || installing) return
     setIBusy(true)
     setMsg(null)
@@ -1162,7 +1162,10 @@ function AsrFooter(props) {
       // 后端秒回开工回执，真正的下载/解包在网关后台线程（大包要几分钟）。
       // 自定义登记目的地：后端先回 confirm_required+dest，面板内联展示
       // 目的地等用户点「确认安装」，confirmed 再调才真覆盖（审查 12-19）。
-      const r = await api.rest('/installs/start', { method: 'POST', body: { variant, confirmed: !!confirmed }, timeoutMs: 20000 })
+      // 确认时把框里显示的目录原样发回（dest）：后端与当下解析结果比对，
+      // 目录在确认框开着时变过（登记了别的/注销了）就再回 confirm_required
+      // 用新目录重新确认——安装只绑定用户亲眼见过的目的地（审查 12-28）。
+      const r = await api.rest('/installs/start', { method: 'POST', body: { variant, confirmed: !!confirmed, ...(dest ? { dest } : {}) }, timeoutMs: 20000 })
       if (r && r.ok === false) {
         if (r.reason_code === 'confirm_required') {
           setIConfirm({ variant, dest: r.dest || '' })
@@ -1328,7 +1331,7 @@ function AsrFooter(props) {
                     size: 'xs', variant: 'outline', type: 'button',
                     className: 'shrink-0 whitespace-nowrap',
                     style: GOLD,
-                    onClick: () => startInstall(iConfirm.variant, true),
+                    onClick: () => startInstall(iConfirm.variant, true, iConfirm.dest),
                     children: t('panel.strip.inst_confirm_ok')
                   }),
                   jsx(Button, {
